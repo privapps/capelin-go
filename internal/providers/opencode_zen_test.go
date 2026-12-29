@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"capelin-go/internal/contracts"
+	capelintools "capelin-go/internal/tools"
 )
 
 func TestIsOpenCodeZenEndpointRequiresExactHTTPSEndpoint(t *testing.T) {
@@ -594,11 +595,15 @@ func TestOpenCodeZenPreservesUnadvertisedToolCallLikeGateway(t *testing.T) {
 		Endpoint: "https://opencode.ai/zen/v1/chat/completions",
 		HTTP:     zenTestClient(server.URL),
 	})
-	_, err := provider.Complete(context.Background(), provider.Initialize(nil, "hello"), []contracts.Tool{
+	completion, err := provider.Complete(context.Background(), provider.Initialize(nil, "hello"), []contracts.Tool{
 		{Type: "function", Function: contracts.ToolSpec{Name: "read_file"}},
 	}, "model", "")
-	if err == nil || !strings.Contains(err.Error(), `unsupported tool "bash"`) {
-		t.Fatalf("Zen completion error = %v, want unsupported bash tool failure", err)
+	if err != nil {
+		t.Fatalf("Zen completion: %v", err)
+	}
+	calls := completion.ToolCalls()
+	if len(calls) != 1 || calls[0].Function.Name != "bash" || calls[0].UnsupportedReason != `OpenCode Zen returned unsupported tool "bash"` {
+		t.Fatalf("unsupported tool call = %#v, want a recoverable bash refusal", calls)
 	}
 }
 
@@ -772,7 +777,7 @@ func TestOpenCodeZenPreservesCallerToolWirePolicy(t *testing.T) {
 	}
 }
 
-func TestOpenCodeZenDoesNotInventAnonymousCompatibilityTools(t *testing.T) {
+func TestOpenCodeZenUnadvertisedReadAliasReachesPolicyCheck(t *testing.T) {
 	var request zenRequest
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(zenRequestBody(t, r)).Decode(&request); err != nil {
@@ -780,7 +785,7 @@ func TestOpenCodeZenDoesNotInventAnonymousCompatibilityTools(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-read","type":"function","function":{"name":"read","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n")
+		_, _ = io.WriteString(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-read","type":"function","function":{"name":"read","arguments":"{\"path\":\"notes.txt\"}"}}]},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n")
 	}))
 	defer server.Close()
 
@@ -789,12 +794,151 @@ func TestOpenCodeZenDoesNotInventAnonymousCompatibilityTools(t *testing.T) {
 		Token:    "public",
 		HTTP:     zenTestClient(server.URL),
 	})
-	_, err := provider.Complete(context.Background(), provider.Initialize(nil, "read a file"), nil, "model", "")
-	if err == nil || !strings.Contains(err.Error(), `disabled tool "read"`) {
-		t.Fatalf("Zen completion error = %v, want disabled read alias failure", err)
+	completion, err := provider.Complete(context.Background(), provider.Initialize(nil, "read a file"), nil, "model", "")
+	if err != nil {
+		t.Fatalf("Zen completion: %v", err)
+	}
+	calls := completion.ToolCalls()
+	if len(calls) != 1 || calls[0].Function.Name != "read_file" {
+		t.Fatalf("normalized tool calls = %#v, want canonical read_file", calls)
+	}
+	dispatcher := capelintools.Dispatcher{Hooks: capelintools.Hooks{IsEnabled: func(any, string) bool { return false }}}
+	if _, err := dispatcher.Run(context.Background(), struct{}{}, calls[0]); err == nil || !strings.Contains(err.Error(), "read_file is disabled by current policy") {
+		t.Fatalf("read permission error = %v, want current-policy refusal", err)
 	}
 	if len(request.Tools) != 0 {
 		t.Fatalf("advertised tools = %#v, want none for empty caller toolset", request.Tools)
+	}
+}
+
+func TestOpenCodeZenUnadvertisedWriteAliasRecoversThroughToolResult(t *testing.T) {
+	var requests []zenRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request zenRequest
+		if err := json.NewDecoder(zenRequestBody(t, r)).Decode(&request); err != nil {
+			t.Errorf("decode Zen request: %v", err)
+			return
+		}
+		requests = append(requests, request)
+		w.Header().Set("Content-Type", "text/event-stream")
+		if len(requests) == 1 {
+			_, _ = io.WriteString(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-write","type":"function","function":{"name":"write","arguments":"{\"path\":\"notes.txt\",\"content\":\"hello\"}"}}]},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n")
+			return
+		}
+		_, _ = io.WriteString(w, `data: {"choices":[{"delta":{"content":"Writing is not enabled, so I could not change the file."},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	provider := NewOpenCodeZen(Config{
+		Endpoint: "https://opencode.ai/zen/v1/chat/completions",
+		Token:    "public",
+		HTTP:     zenTestClient(server.URL),
+	})
+	state := provider.Initialize(nil, "write hello to notes.txt")
+	completion, err := provider.Complete(context.Background(), state, nil, "model", "")
+	if err != nil {
+		t.Fatalf("first Zen completion: %v", err)
+	}
+	calls := completion.ToolCalls()
+	if len(calls) != 1 || calls[0].Function.Name != "write_file" {
+		t.Fatalf("normalized tool calls = %#v, want canonical write_file", calls)
+	}
+	if len(requests[0].Tools) != 0 {
+		t.Fatalf("advertised tools = %#v, want none", requests[0].Tools)
+	}
+
+	dispatcher := capelintools.Dispatcher{Hooks: capelintools.Hooks{IsEnabled: func(any, string) bool { return false }}}
+	_, permissionErr := dispatcher.Run(context.Background(), struct{}{}, calls[0])
+	if permissionErr == nil || !strings.Contains(permissionErr.Error(), "write_file is disabled") {
+		t.Fatalf("write permission error = %v, want policy refusal", permissionErr)
+	}
+	provider.ApplyResponse(state, completion)
+	provider.ApplyToolResults(state, []contracts.ToolResult{{
+		Call: calls[0], Output: "Tool error: " + permissionErr.Error(), IsError: true,
+	}})
+
+	followup, err := provider.Complete(context.Background(), state, nil, "model", "")
+	if err != nil {
+		t.Fatalf("follow-up Zen completion: %v", err)
+	}
+	if followup.Content() != "Writing is not enabled, so I could not change the file." {
+		t.Fatalf("follow-up content = %q", followup.Content())
+	}
+	if len(requests) != 2 || len(requests[1].Tools) != 0 {
+		t.Fatalf("follow-up request tools = %#v, want no advertised tools", requests)
+	}
+	var foundWriteCall, foundToolError bool
+	for _, message := range requests[1].Messages {
+		if message.Role == "assistant" && len(message.ToolCalls) == 1 {
+			foundWriteCall = message.ToolCalls[0].Function.Name == "write" && message.ToolCalls[0].Function.Arguments == `{"path":"notes.txt","content":"hello"}`
+		}
+		if message.Role == "tool" && message.ToolCallID == calls[0].ID && strings.Contains(message.Content, "write_file is disabled") {
+			foundToolError = true
+		}
+	}
+	if !foundWriteCall || !foundToolError {
+		t.Fatalf("follow-up history missing write call or permission result: %#v", requests[1].Messages)
+	}
+}
+
+func TestOpenCodeZenUnsupportedToolRecoversThroughToolResult(t *testing.T) {
+	var requests []zenRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request zenRequest
+		if err := json.NewDecoder(zenRequestBody(t, r)).Decode(&request); err != nil {
+			t.Errorf("decode Zen request: %v", err)
+			return
+		}
+		requests = append(requests, request)
+		w.Header().Set("Content-Type", "text/event-stream")
+		if len(requests) == 1 {
+			_, _ = io.WriteString(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-skill","type":"function","function":{"name":"skill","arguments":"{\"name\":\"research\"}"}}]},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n")
+			return
+		}
+		_, _ = io.WriteString(w, `data: {"choices":[{"delta":{"content":"That skill tool is unavailable here."},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	provider := NewOpenCodeZen(Config{
+		Endpoint: "https://opencode.ai/zen/v1/chat/completions",
+		Token:    "public",
+		HTTP:     zenTestClient(server.URL),
+	})
+	state := provider.Initialize(nil, "Use the research skill")
+	completion, err := provider.Complete(context.Background(), state, nil, "model", "")
+	if err != nil {
+		t.Fatalf("first Zen completion: %v", err)
+	}
+	calls := completion.ToolCalls()
+	if len(calls) != 1 || calls[0].Function.Name != "skill" || calls[0].UnsupportedReason != `OpenCode Zen returned unsupported tool "skill"` {
+		t.Fatalf("unsupported tool calls = %#v, want skill", calls)
+	}
+	provider.ApplyResponse(state, completion)
+	provider.ApplyToolResults(state, []contracts.ToolResult{{
+		Call: calls[0], Output: `Tool error: OpenCode Zen returned unsupported tool "skill"`, IsError: true,
+	}})
+
+	followup, err := provider.Complete(context.Background(), state, nil, "model", "")
+	if err != nil {
+		t.Fatalf("follow-up Zen completion: %v", err)
+	}
+	if followup.Content() != "That skill tool is unavailable here." {
+		t.Fatalf("follow-up content = %q", followup.Content())
+	}
+	if len(requests) != 2 || len(requests[1].Tools) != 0 {
+		t.Fatalf("follow-up request tools = %#v, want no advertised tools", requests)
+	}
+	var foundSkillCall, foundToolError bool
+	for _, message := range requests[1].Messages {
+		if message.Role == "assistant" && len(message.ToolCalls) == 1 {
+			foundSkillCall = message.ToolCalls[0].Function.Name == "skill" && message.ToolCalls[0].Function.Arguments == `{"name":"research"}`
+		}
+		if message.Role == "tool" && message.ToolCallID == calls[0].ID && strings.Contains(message.Content, `unsupported tool "skill"`) {
+			foundToolError = true
+		}
+	}
+	if !foundSkillCall || !foundToolError {
+		t.Fatalf("follow-up history missing unsupported skill call or tool result: %#v", requests[1].Messages)
 	}
 }
 

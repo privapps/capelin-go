@@ -318,24 +318,23 @@ func TestOpenCodeZenPublicWebAliasesUseCanonicalPermissions(t *testing.T) {
 
 func TestOpenCodeZenPublicAliasesRejectUnsafeOrMalformedCalls(t *testing.T) {
 	tests := []struct {
-		name      string
-		tools     []contracts.Tool
-		alias     string
-		arguments string
-		wantError string
+		name            string
+		tools           []contracts.Tool
+		alias           string
+		arguments       string
+		wantError       string
+		wantUnsupported bool
 	}{
-		{name: "unknown shell alias", tools: []contracts.Tool{zenTestTool("execute_program")}, alias: "bash", arguments: `{"command":"echo hi"}`, wantError: `unsupported tool "bash"`},
-		{name: "OpenCode shell alias has broader semantics", tools: []contracts.Tool{zenTestTool("execute_program")}, alias: "shell", arguments: `{"command":"echo hi"}`, wantError: `unsupported tool "shell"`},
-		{name: "OpenCode execute alias has no safe argument mapping", tools: []contracts.Tool{zenTestTool("execute_program")}, alias: "execute", arguments: `{"code":"print(1)"}`, wantError: `unsupported tool "execute"`},
-		{name: "edit alias lacks content hash", tools: []contracts.Tool{zenTestTool("edit_file")}, alias: "edit", arguments: `{"path":"a","oldString":"x","newString":"y"}`, wantError: `unsupported tool "edit"`},
-		{name: "known but disabled read alias", alias: "read", arguments: `{"path":"a"}`, wantError: `disabled tool "read"`},
-		{name: "known but disabled write alias", alias: "write", arguments: `{"path":"a","content":"x"}`, wantError: `disabled tool "write"`},
+		{name: "unknown shell alias", tools: []contracts.Tool{zenTestTool("execute_program")}, alias: "bash", arguments: `{"command":"echo hi"}`, wantUnsupported: true},
+		{name: "OpenCode shell alias has broader semantics", tools: []contracts.Tool{zenTestTool("execute_program")}, alias: "shell", arguments: `{"command":"echo hi"}`, wantUnsupported: true},
+		{name: "OpenCode execute alias has no safe argument mapping", tools: []contracts.Tool{zenTestTool("execute_program")}, alias: "execute", arguments: `{"code":"print(1)"}`, wantUnsupported: true},
+		{name: "edit alias lacks content hash", tools: []contracts.Tool{zenTestTool("edit_file")}, alias: "edit", arguments: `{"path":"a","oldString":"x","newString":"y"}`, wantUnsupported: true},
 		{name: "malformed read arguments", tools: []contracts.Tool{zenTestTool("read_file")}, alias: "read", arguments: `{"path":"a","offset":1.5}`, wantError: `translate OpenCode Zen tool "read"`},
 		{name: "unsupported negative tail read", tools: []contracts.Tool{zenTestTool("read_file")}, alias: "read", arguments: `{"path":"a","offset":-1}`, wantError: `negative offsets are not supported`},
 		{name: "read limit exceeds CLI cap", tools: []contracts.Tool{zenTestTool("read_file")}, alias: "read", arguments: `{"path":"a","limit":2001}`, wantError: `limit must be an integer from 1 through 2000`},
 		{name: "unsupported read option", tools: []contracts.Tool{zenTestTool("read_file")}, alias: "read", arguments: `{"path":"a","include":"hidden"}`, wantError: `translate OpenCode Zen tool "read"`},
 		{name: "duplicate read path", tools: []contracts.Tool{zenTestTool("read_file")}, alias: "read", arguments: `{"path":"a","path":"b"}`, wantError: `duplicate argument "path"`},
-		{name: "glob has no flat-list equivalent", tools: []contracts.Tool{zenTestTool("list_files")}, alias: "glob", arguments: `{"pattern":"*"}`, wantError: `unsupported tool "glob"`},
+		{name: "glob has no flat-list equivalent", tools: []contracts.Tool{zenTestTool("list_files")}, alias: "glob", arguments: `{"pattern":"*"}`, wantUnsupported: true},
 		{name: "write requires content", tools: []contracts.Tool{zenTestTool("write_file")}, alias: "write", arguments: `{"path":"a"}`, wantError: `content is required`},
 		{name: "write content cannot be null", tools: []contracts.Tool{zenTestTool("write_file")}, alias: "write", arguments: `{"path":"a","content":null}`, wantError: `content must not be null`},
 		{name: "webfetch rejects unsupported formats", tools: []contracts.Tool{zenTestTool("fetch_page")}, alias: "webfetch", arguments: `{"url":"https://example.com","format":"text"}`, wantError: `only markdown format is supported`},
@@ -356,7 +355,18 @@ func TestOpenCodeZenPublicAliasesRejectUnsafeOrMalformedCalls(t *testing.T) {
 				Token:    "public",
 				HTTP:     zenTestClient(server.URL),
 			})
-			_, err := provider.Complete(context.Background(), provider.Initialize(nil, "use a tool"), test.tools, "model", "")
+			completion, err := provider.Complete(context.Background(), provider.Initialize(nil, "use a tool"), test.tools, "model", "")
+			if test.wantUnsupported {
+				if err != nil {
+					t.Fatalf("unsupported tool completion: %v", err)
+				}
+				calls := completion.ToolCalls()
+				wantReason := fmt.Sprintf("OpenCode Zen returned unsupported tool %q", test.alias)
+				if len(calls) != 1 || calls[0].Function.Name != test.alias || calls[0].UnsupportedReason != wantReason {
+					t.Fatalf("unsupported tool calls = %#v, want recoverable refusal %q", calls, wantReason)
+				}
+				return
+			}
 			if err == nil || !strings.Contains(err.Error(), test.wantError) {
 				t.Fatalf("completion error = %v, want containing %q", err, test.wantError)
 			}
@@ -387,6 +397,16 @@ func TestOpenCodeZenPublicPromptUsesCurrentWorkspaceIdentity(t *testing.T) {
 	}
 	if want := "Today's date: Tue Dec 29 2026"; !strings.Contains(prompt, want) {
 		t.Fatalf("prompt date did not use the current UTC date %q", want)
+	}
+	for _, want := range []string{
+		"The tools provided with this request are authoritative and override earlier instructions",
+		"Call only provided tools, using their exact names and schemas",
+		"The OpenCode 'search', 'execute', and 'skill' tools described above are unavailable here; do not call them",
+		"For web searches, use Capelin's 'websearch' tool when it is provided",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt is missing Capelin tool guidance %q", want)
+		}
 	}
 	if strings.Contains(prompt, "Workspace root folder: /Users/jing.xiao/workplace/pp/ai/tools/capelin-go/worktree-server") && filepath.Clean(workspace) != "/Users/jing.xiao/workplace/pp/ai/tools/capelin-go/worktree-server" {
 		t.Fatalf("prompt retained a stale captured workspace root")

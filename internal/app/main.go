@@ -1342,6 +1342,9 @@ func (a *app) fetchHTTPClient() *http.Client {
 }
 
 func (a *app) runToolForRuntime(ctx context.Context, runtime *agentRuntime, call contracts.ToolCall) (string, error) {
+	if call.UnsupportedReason != "" {
+		return "", errors.New(call.UnsupportedReason)
+	}
 	if runtime == nil {
 		runtime = a.rootRuntime()
 	}

@@ -14,6 +14,7 @@ import (
 type zenToolMapping struct {
 	alias       string
 	canonical   string
+	enabled     bool
 	definition  zenRequestTool
 	toCanonical func(json.RawMessage) (json.RawMessage, error)
 	toCLI       func(json.RawMessage) (json.RawMessage, error)
@@ -83,12 +84,12 @@ func zenPublicTools(tools []contracts.Tool) ([]zenRequestTool, map[string]zenToo
 	byCanonical := make(map[string]zenToolMapping)
 	result := make([]zenRequestTool, 0, len(zenPublicToolMappings))
 	for _, mapping := range zenPublicToolMappings {
-		if !enabled[mapping.canonical] {
-			continue
-		}
-		result = append(result, mapping.definition)
+		mapping.enabled = enabled[mapping.canonical]
 		byAlias[mapping.alias] = mapping
 		byCanonical[mapping.canonical] = mapping
+		if mapping.enabled {
+			result = append(result, mapping.definition)
+		}
 	}
 	if tools == nil || len(result) == 0 {
 		return nil, byAlias, byCanonical
@@ -105,28 +106,19 @@ func normalizeZenPublicCompletion(completion contracts.Completion, byAlias map[s
 		call := &message.message.ToolCalls[index]
 		mapping, supported := byAlias[call.Function.Name]
 		if !supported {
-			if zenPublicAliasKnown(call.Function.Name) {
-				return nil, fmt.Errorf("OpenCode Zen returned disabled tool %q", call.Function.Name)
-			}
-			return nil, fmt.Errorf("OpenCode Zen returned unsupported tool %q", call.Function.Name)
+			call.UnsupportedReason = fmt.Sprintf("OpenCode Zen returned unsupported tool %q", call.Function.Name)
+			continue
 		}
-		arguments, err := mapping.toCanonical(json.RawMessage(call.Function.Arguments))
-		if err != nil {
-			return nil, fmt.Errorf("translate OpenCode Zen tool %q: %w", call.Function.Name, err)
+		if mapping.enabled {
+			arguments, err := mapping.toCanonical(json.RawMessage(call.Function.Arguments))
+			if err != nil {
+				return nil, fmt.Errorf("translate OpenCode Zen tool %q: %w", call.Function.Name, err)
+			}
+			call.Function.Arguments = string(arguments)
 		}
 		call.Function.Name = mapping.canonical
-		call.Function.Arguments = string(arguments)
 	}
 	return message, nil
-}
-
-func zenPublicAliasKnown(alias string) bool {
-	for _, mapping := range zenPublicToolMappings {
-		if mapping.alias == alias {
-			return true
-		}
-	}
-	return false
 }
 
 func zenPublicMessages(messages []contracts.Message, reasoning string, byCanonical map[string]zenToolMapping) ([]chatMessage, error) {
@@ -139,14 +131,16 @@ func zenPublicMessages(messages []contracts.Message, reasoning string, byCanonic
 			call := &result[messageIndex].ToolCalls[callIndex]
 			mapping, supported := byCanonical[call.Function.Name]
 			if !supported {
-				return nil, fmt.Errorf("cannot represent prior OpenCode Zen tool call %q in CLI history", call.Function.Name)
+				continue
 			}
-			arguments, err := mapping.toCLI(json.RawMessage(call.Function.Arguments))
-			if err != nil {
-				return nil, fmt.Errorf("translate prior OpenCode Zen tool %q: %w", call.Function.Name, err)
+			if mapping.enabled {
+				arguments, err := mapping.toCLI(json.RawMessage(call.Function.Arguments))
+				if err != nil {
+					return nil, fmt.Errorf("translate prior OpenCode Zen tool %q: %w", call.Function.Name, err)
+				}
+				call.Function.Arguments = string(arguments)
 			}
 			call.Function.Name = mapping.alias
-			call.Function.Arguments = string(arguments)
 		}
 	}
 	return result, nil

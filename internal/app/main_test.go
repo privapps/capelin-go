@@ -1405,6 +1405,27 @@ func TestBuildAgentToolsHonorsRestrictedAlwaysTools(t *testing.T) {
 	}
 }
 
+func TestRunToolForRuntimeRejectsUnsupportedProviderCallWithoutDispatch(t *testing.T) {
+	workspace := t.TempDir()
+	path := filepath.Join(workspace, "notes.txt")
+	a := &app{cfg: config{workspaceRoot: workspace}}
+	runtime := &agentRuntime{allowedTools: map[string]bool{toolWriteFile: true}}
+	call := contracts.ToolCall{
+		Function: contracts.FunctionCall{
+			Name:      toolWriteFile,
+			Arguments: `{"path":"notes.txt","content":"must not be written"}`,
+		},
+		UnsupportedReason: `OpenCode Zen returned unsupported tool "write_file"`,
+	}
+	_, err := a.runToolForRuntime(context.Background(), runtime, call)
+	if err == nil || err.Error() != call.UnsupportedReason {
+		t.Fatalf("unsupported provider tool error = %v, want %q", err, call.UnsupportedReason)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unsupported provider tool created a file, stat error = %v", err)
+	}
+}
+
 func TestRunToolForRuntimeRejectsRestrictedAlwaysTool(t *testing.T) {
 	isolateConfigFile(t)
 	t.Setenv("BASE_URL", "http://localhost:8235/v1")

@@ -51,6 +51,9 @@ type ToolCall struct {
 	ID       string       `json:"id"`
 	Type     string       `json:"type"`
 	Function FunctionCall `json:"function"`
+	// UnsupportedReason lets adapters return a recoverable refusal for a call
+	// they cannot map. It is runtime-only and never appears in wire JSON.
+	UnsupportedReason string `json:"-"`
 }
 
 type FunctionCall struct {

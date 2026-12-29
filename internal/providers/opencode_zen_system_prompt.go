@@ -26,6 +26,9 @@ var openCodeZenSystemPromptTemplate string
 //go:embed opencode_zen_public_system_prompt.txt
 var openCodeZenPublicSystemPrompt string
 
+const capelinOpenCodeZenPublicToolGuidance = `# Capelin Tool Availability
+This request uses Capelin's direct tool-calling interface. The tools provided with this request are authoritative and override earlier instructions in this message that describe or ask you to use unavailable tools. Call only provided tools, using their exact names and schemas. If the task needs a tool that is not provided, explain that it is unavailable instead of calling it. The OpenCode 'search', 'execute', and 'skill' tools described above are unavailable here; do not call them. For web searches, use Capelin's 'websearch' tool when it is provided.`
+
 func openCodeZenSystemPrompt(tools []contracts.Tool) string {
 	available := make(map[string]bool, len(tools))
 	for _, tool := range tools {
@@ -93,6 +96,7 @@ func withOpenCodeZenPublicSystemPromptAt(messages []chatMessage, modelName, mode
 	prompt = zenWorkspaceFieldPattern.ReplaceAllLiteralString(prompt, "  Working directory: "+zenPromptPath(workingDirectory))
 	prompt = zenWorkspaceRootPattern.ReplaceAllLiteralString(prompt, "  Workspace root folder: "+zenPromptPath(workspaceRoot))
 	prompt = zenWorkspaceRepoPattern.ReplaceAllLiteralString(prompt, "  Is directory a git repo: "+zenWorkspaceRepoValue(workspaceRoot))
+	prompt += "\n\n" + capelinOpenCodeZenPublicToolGuidance
 	result := make([]chatMessage, 0, len(messages)+1)
 	result = append(result, chatMessage{Role: "system", Content: prompt})
 	for _, message := range messages {
