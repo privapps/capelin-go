@@ -64,7 +64,7 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadConfig returned error: %v", err)
 	}
-	if cfg.endpoint != defaultEndpoint {
+	if cfg.endpoint != "https://opencode.ai/inference/openai/v1/chat/completions" {
 		t.Fatalf("unexpected endpoint: %q", cfg.endpoint)
 	}
 	if cfg.model != defaultModel {
@@ -106,10 +106,13 @@ func TestPrintUsageDescribesProviderAndRuntimeProfileContract(t *testing.T) {
 	PrintUsage(&help, "capelin-go")
 	text := help.String()
 	for _, want := range []string{
-		"ENDPOINT=https://opencode.ai/zen/v1/chat/completions",
+		"ENDPOINT=https://opencode.ai/inference/openai/v1/chat/completions",
 		"MODEL=deepseek-v4.1-flash-free",
-		"https://opencode.ai/inference/v1/chat/completions",
-		"anonymous free-tier access without an API key",
+		"routes are resolved from its model catalog",
+		"/zen/v1/chat/completions",
+		"/inference/v1/chat/completions",
+		"TOKEN=public uses anonymous access",
+		"429 FreeUsageLimitError",
 		"TOKEN=public",
 		"REASONING_EFFORT=high",
 		"MODEL_REQUEST_TIMEOUT_SECONDS",

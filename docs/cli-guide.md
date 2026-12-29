@@ -254,7 +254,7 @@ an immediate iteration status and generic working heartbeat (about five
 seconds initially, then every thirty seconds) with total and current-turn elapsed
 time.
 
-The four built-in provider defaults are `ENDPOINT=https://opencode.ai/zen/v1/chat/completions`,
+The four built-in provider defaults are `ENDPOINT=https://opencode.ai/inference/openai/v1/chat/completions`,
 `MODEL=deepseek-v4.1-flash-free`, `TOKEN=public`, and
 `REASONING_EFFORT=high`. CLI flags override environment settings, which
 override saved `config.ini` values, which override built-in defaults. Saved
@@ -369,18 +369,41 @@ sessions, and resume an archived session with an explicit ID.
 
 Common settings:
 
-The OpenCode Zen provider also accepts the exact endpoint
-`https://opencode.ai/inference/v1/chat/completions`; either supported endpoint
-may end with `/`. The default `TOKEN=public` is the anonymous free-tier
-credential and does not require an API key.
+The default OpenCode Zen endpoint is
+`https://opencode.ai/inference/openai/v1/chat/completions`. Capelin reads Zen's
+model catalog to select a free chat model's upstream route, output-token limit,
+usage-stream support, and optional prompt-cache affinity. It also recognizes
+the legacy
+`https://opencode.ai/zen/v1/chat/completions` and
+`https://opencode.ai/inference/v1/chat/completions` paths; supported Zen paths
+may end with `/`. The default `TOKEN=public` is the anonymous OpenCode Zen
+credential. With this token, Capelin sends an embedded OpenCode CLI
+system-message capture, updates its model identity and workspace paths for the
+current run, and replaces system messages from the Capelin configuration. It
+exposes CLI-style `read`, `write`, `websearch`, and `webfetch` definitions
+only when the matching Capelin capability is active. Returned calls are
+converted to Capelin's canonical names before dispatch, so existing permissions
+remain in force. `read` uses OpenCode's 1-based line offsets. `webfetch` is
+limited to markdown, which matches Capelin's page-fetch output. `glob` is not
+exposed because Capelin's `list_files` does not implement recursive glob
+matching. Aliases such as `edit`, `bash`, and `grep` are also unavailable when
+Capelin cannot preserve their semantics and safety guarantees. Account tokens
+continue to send Capelin's canonical tool names. Capelin also
+limits requested output to the model's remaining context using an input-size
+estimate. The public-token request can still receive 429. See
+[Troubleshooting](troubleshooting.md#429-freeusagelimiterror-for-the-anonymous-public-token)
+for the request comparison. Capelin returns that refusal immediately, while
+retrying transient rate-limit and overload responses. Set an OpenCode Zen API
+key as `TOKEN` for standalone Capelin requests. Capelin calls Zen directly
+over HTTP and does not run the OpenCode CLI.
 
 | Setting | Purpose | Default |
 | --- | --- | --- |
-| `ENDPOINT` | Complete AI service URL | `https://opencode.ai/zen/v1/chat/completions` |
+| `ENDPOINT` | Complete AI service URL | `https://opencode.ai/inference/openai/v1/chat/completions` |
 | `MODEL` | Model name sent to the service | `deepseek-v4.1-flash-free` |
-| `TOKEN` | Token for the AI service; `public` works anonymously with OpenCode Zen | `public` |
+| `TOKEN` | Token for the AI service; `public` is the anonymous OpenCode Zen credential and can still return `429 FreeUsageLimitError` | `public` |
 | `REASONING_EFFORT` | Reasoning setting passed to the service | `high` |
-| `SYSTEM_PROMPT` | Extra instructions for the assistant | built-in instructions |
+| `SYSTEM_PROMPT` | Extra instructions for the assistant; ignored for OpenCode Zen with `TOKEN=public` because that path sends an embedded OpenCode CLI system message | built-in instructions |
 | `MAX_ITERATIONS` | Maximum tool-use rounds for the main task | `40` ordinary (`256` goal profile) |
 | `MAX_GOAL_ITERATIONS` | Maximum outer iterations for a YOLO-gated `/goal` | `20` ordinary (`64` goal profile) |
 | `TOOL_MAX_PARALLEL` | Maximum tools used at the same time | `8` ordinary (`16` goal profile) |

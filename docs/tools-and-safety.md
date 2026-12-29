@@ -196,7 +196,7 @@ iterations `40`, worker depth/parallelism/iterations `1/4/20`, worker aggregate
 output `12000` characters, tool parallelism `8`, and a `60`-second tool
 timeout. Only an accepted `/goal` selects the larger values above.
 
-Provider defaults are `https://opencode.ai/zen/v1/chat/completions`,
+Provider defaults are `https://opencode.ai/inference/openai/v1/chat/completions`,
 `deepseek-v4.1-flash-free`, `public`, and `high` for endpoint, model, token, and
 reasoning effort. CLI values override environment values, which override saved
 configuration, which override built-in defaults. Saved numeric values equal to
@@ -205,10 +205,20 @@ values remain explicit. An active goal snapshot stores no budget-mode key:
 resuming it recomputes the current goal profile, while completing or stopping
 the goal restores ordinary limits for later turns.
 
-OpenCode Zen also accepts the exact URL
-`https://opencode.ai/inference/v1/chat/completions`, with an optional trailing
-slash on either supported endpoint. `TOKEN=public` uses anonymous free-tier
-access without requiring an API key.
+Capelin reads Zen's model catalog to select a free chat model's upstream route,
+output-token limit, usage-stream support, and optional prompt-cache affinity.
+The current default route is `https://opencode.ai/inference/openai/v1/chat/completions`.
+Capelin also recognizes the legacy `/zen/v1/chat/completions` and
+`/inference/v1/chat/completions` paths. `TOKEN=public` uses the anonymous OpenCode
+Zen credential, subject to Zen's free quota and policy. Capelin sends an
+embedded OpenCode CLI system-message capture for this token, refreshes its
+model and workspace identity, and fits the output allowance to the remaining
+context window. It exposes `read`, `write`, `websearch`, and markdown
+`webfetch` aliases for active equivalent Capelin capabilities, then converts
+their calls to canonical names before dispatch. Recursive `glob`, content-hash
+`edit`, and shell execution remain unavailable because their behavior cannot
+be preserved by the matching Capelin tools. Zen can still refuse the request.
+If Zen returns a free-usage error, set an OpenCode Zen API key as `TOKEN`.
 
 During long accepted-goal turns, the existing output sink emits a generic
 working heartbeat after about five seconds and every thirty seconds, including

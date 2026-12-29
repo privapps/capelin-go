@@ -232,16 +232,16 @@ Escape-twice handling.
 ./capelin-go --server-port 8899
 
 # Option 1: Hex-encoded path (useful for obfuscating the endpoint)
-# Generate hex: echo -n "https://opencode.ai/zen/v1/chat/completions" | xxd -p
-curl -X POST "http://localhost:8899/~68747470733a2f2f6f70656e636f64652e61692f7a656e2f76312f636861742f636f6d706c6574696f6e73" \
+# Generate hex: echo -n "https://opencode.ai/inference/openai/v1/chat/completions" | xxd -p
+curl -X POST "http://localhost:8899/~68747470733a2f2f6f70656e636f64652e61692f696e666572656e63652f6f70656e61692f76312f636861742f636f6d706c6574696f6e73" \
   -H "Authorization: Bearer public" \
-  -d '{"model":"mimo-v2.5-free","messages":[{"role":"user","content":"search for go http best practices"}]}'
+  -d '{"model":"mimo-v2.6-flash-free","messages":[{"role":"user","content":"search for go http best practices"}]}'
 
 # Option 2: Query parameter
-curl -X POST "http://localhost:8899/?endpoint=https://opencode.ai/zen/v1/chat/completions" \
+curl -X POST "http://localhost:8899/?endpoint=https://opencode.ai/inference/openai/v1/chat/completions" \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer public" \
-  -d '{"model":"mimo-v2.5-free","messages":[{"role":"user","content":"search for go http best practices"}]}'
+  -d '{"model":"mimo-v2.6-flash-free","messages":[{"role":"user","content":"search for go http best practices"}]}'
 ```
 
 In server mode, browser access is disabled by default. Configure exact browser origins when needed:
@@ -320,9 +320,9 @@ Data endpoint details:
 
 ```bash
 # Submit async request — returns UUID immediately (HTTP 202)
-curl -X POST "http://localhost:8899/async/?endpoint=https://opencode.ai/zen/v1/chat/completions" \
+curl -X POST "http://localhost:8899/async/?endpoint=https://opencode.ai/inference/openai/v1/chat/completions" \
   -H "Authorization: Bearer public" \
-  -d '{"model":"mimo-v2.5-free","messages":[{"role":"user","content":"search for go http best practices"}]}'
+  -d '{"model":"mimo-v2.6-flash-free","messages":[{"role":"user","content":"search for go http best practices"}]}'
 # → 202 {"id": "550e8400-e29b-41d4-a716-446655440000"}
 
 # Poll for result (404 while processing, full JSON when done)
@@ -442,11 +442,11 @@ Enable everything (all tools + unrestricted paths):
 
 - `--server-port PORT` (or `--server PORT`) — start HTTP server on given port (server mode)
 - `--resume [ID|PREFIX]` — with `-i`, resume the newest valid active session or select an active or archived session by explicit ID or unique prefix
-- `ENDPOINT` — complete model URL (default: `https://opencode.ai/zen/v1/chat/completions`). OpenCode Zen also accepts `https://opencode.ai/inference/v1/chat/completions`; both exact endpoints allow an optional trailing slash. When the URL path ends with `/responses`, capelin-go uses the official OpenAI Responses API schema; all other paths use Chat Completions.
+- `ENDPOINT` — complete model URL (default: `https://opencode.ai/inference/openai/v1/chat/completions`). For OpenCode Zen URLs, Capelin reads the model catalog and selects the model's chat route and request defaults. It also recognizes `https://opencode.ai/zen/v1/chat/completions` and `https://opencode.ai/inference/v1/chat/completions`; supported Zen paths allow an optional trailing slash. When the URL path ends with `/responses`, capelin-go uses the official OpenAI Responses API schema; all other paths use Chat Completions.
 - `MODEL` — model ID (default: `deepseek-v4.1-flash-free`)
-- `TOKEN` — API token (default: `public`, the anonymous OpenCode Zen credential that works without an API key)
+- `TOKEN` — API token (default: `public`, the anonymous OpenCode Zen credential). With this token, Capelin sends an embedded OpenCode CLI system-message capture with current model/workspace identity and exposes safe CLI aliases for active Capelin tools. Zen can still return `429 FreeUsageLimitError`; see [troubleshooting](docs/troubleshooting.md#429-freeusagelimiterror-for-the-anonymous-public-token). Set an OpenCode Zen API key for standalone Capelin requests
 - `REASONING_EFFORT` — passed through to the model backend (default: `high`); set to `none` or `nil` to omit the field entirely from the request
-- `SYSTEM_PROMPT` (or `systemPrompt`) — prompt override
+- `SYSTEM_PROMPT` (or `systemPrompt`) — prompt override; not used for OpenCode Zen requests with `TOKEN=public`, which send the embedded OpenCode CLI system message
 - `SEARCH_PROVIDER` (or `--search-provider`) — hosted MCP fallback provider: `parallel` (default) or `exa`; DuckDuckGo remains the primary provider
 - `PARALLEL_API_KEY` — optional Parallel credential for higher hosted-search limits
 - `EXA_API_KEY` — optional Exa credential for authenticated hosted-search limits
@@ -492,7 +492,7 @@ On first run capelin-go creates `~/.local/capelin-go/config.ini` with default va
 # session uses a separate in-memory goal-run profile; --yolo alone does not
 # select it, and ordinary limits return after the goal stops.
 
-ENDPOINT = https://opencode.ai/zen/v1/chat/completions
+ENDPOINT = https://opencode.ai/inference/openai/v1/chat/completions
 MODEL = deepseek-v4.1-flash-free
 TOKEN = public
 REASONING_EFFORT = high

@@ -246,6 +246,7 @@ type client struct {
 	endpoint           string
 	token              string
 	model              string
+	workspaceRoot      string
 	reasoning          string
 	debug              bool
 	http               *http.Client
@@ -260,6 +261,7 @@ func (c *client) agentProvider() agent.Provider {
 		Endpoint:           c.endpoint,
 		Token:              c.token,
 		Model:              c.model,
+		WorkspaceRoot:      c.workspaceRoot,
 		Debug:              c.debug,
 		HTTP:               c.http,
 		ToolOutputMaxBytes: c.toolOutputMaxBytes,
@@ -322,26 +324,32 @@ func newApp(cfg config) (*app, error) {
 	// the rendering package once, here at the composition root. A non-positive
 	// value restores the built-in default.
 	output.SetPreviewMax(cfg.agentQuestionPreviewMax)
+	endpoint := strings.TrimRight(cfg.endpoint, "/")
+	providerHTTP := &http.Client{
+		Timeout: modelRequestTimeout(cfg),
+		Transport: &http.Transport{
+			ForceAttemptHTTP2:     true,
+			MaxIdleConns:          100,
+			MaxIdleConnsPerHost:   10,
+			IdleConnTimeout:       90 * time.Second,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ExpectContinueTimeout: 1 * time.Second,
+		},
+	}
+	if providers.IsOpenCodeZenEndpoint(endpoint) {
+		providerHTTP = providers.NewOpenCodeZenHTTPClient(providerHTTP)
+	}
 	instance := &app{
 		cfg: cfg,
 		client: &client{
-			endpoint:           strings.TrimRight(cfg.endpoint, "/"),
+			endpoint:           endpoint,
 			token:              cfg.token,
 			model:              cfg.model,
+			workspaceRoot:      cfg.workspaceRoot,
 			reasoning:          cfg.reasoning,
 			debug:              cfg.debug,
 			toolOutputMaxBytes: cfg.toolOutputMaxBytes,
-			http: &http.Client{
-				Timeout: modelRequestTimeout(cfg),
-				Transport: &http.Transport{
-					ForceAttemptHTTP2:     true,
-					MaxIdleConns:          100,
-					MaxIdleConnsPerHost:   10,
-					IdleConnTimeout:       90 * time.Second,
-					TLSHandshakeTimeout:   10 * time.Second,
-					ExpectContinueTimeout: 1 * time.Second,
-				},
-			},
+			http:               providerHTTP,
 		},
 		skills:       skillsMap,
 		toolset:      buildAgentTools(cfg.allowedTools),
@@ -522,8 +530,8 @@ func PrintUsage(w io.Writer, executable string) {
 	fmt.Fprintln(w, "     SUBAGENT_MAX_RESULT_CHARS, SUBAGENT_MAX_AGGREGATE_CHARS, SUBAGENT_MAX_ITERATIONS")
 	fmt.Fprintln(w, "     SUBAGENT_MODEL, SUBAGENT_REASONING_EFFORT")
 	fmt.Fprintln(w, "     TOOL_MAX_PARALLEL, TOOL_TIMEOUT_SECONDS, TOOL_OUTPUT_MAX_BYTES, TOOL_RETRY_ON_TIMEOUT")
-	fmt.Fprintln(w, "Provider defaults: ENDPOINT=https://opencode.ai/zen/v1/chat/completions MODEL=deepseek-v4.1-flash-free TOKEN=public REASONING_EFFORT=high")
-	fmt.Fprintln(w, "OpenCode Zen also accepts https://opencode.ai/inference/v1/chat/completions; both exact endpoints allow an optional trailing slash. TOKEN=public enables anonymous free-tier access without an API key.")
+	fmt.Fprintln(w, "Provider defaults: ENDPOINT=https://opencode.ai/inference/openai/v1/chat/completions MODEL=deepseek-v4.1-flash-free TOKEN=public REASONING_EFFORT=high")
+	fmt.Fprintln(w, "OpenCode Zen routes are resolved from its model catalog; /zen/v1/chat/completions and /inference/v1/chat/completions are also accepted. TOKEN=public uses anonymous access, which Zen may refuse with 429 FreeUsageLimitError.")
 	fmt.Fprintln(w, "Configuration precedence: CLI flags > environment > saved config > built-in defaults")
 	fmt.Fprintln(w, "Opt-in tools (repeatable): --allow-tool write_file --allow-tool edit_file --allow-tool append_file --allow-tool execute_program --allow-tool execute_skill")
 	fmt.Fprintln(w, "Ordinary limits: root iterations 40, goal-loop baseline 20, subagent depth/parallelism/iterations 1/4/20, aggregate chars 12000, tools parallel/timeout 8/60s")

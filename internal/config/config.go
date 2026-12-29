@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	defaultEndpoint               = "https://opencode.ai/zen/v1/chat/completions"
+	defaultEndpoint               = "https://opencode.ai/inference/openai/v1/chat/completions"
 	defaultModel                  = "deepseek-v4.1-flash-free"
 	defaultToken                  = "public"
 	defaultReasoning              = "high"
@@ -1231,7 +1231,7 @@ const defaultConfigFileContent = `# capelin-go configuration
 # session resolves a separate in-memory goal-run profile; --yolo alone does
 # not select that profile, and ordinary limits return after the goal stops.
 
-ENDPOINT = https://opencode.ai/zen/v1/chat/completions
+ENDPOINT = https://opencode.ai/inference/openai/v1/chat/completions
 MODEL = deepseek-v4.1-flash-free
 TOKEN = public
 REASONING_EFFORT = high

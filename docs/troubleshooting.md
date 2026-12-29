@@ -12,21 +12,101 @@ If the URL ends in `/responses`, Capelin uses the Responses request format. Othe
 
 ## The default endpoint does not respond
 
-The built-in endpoint is:
+The built-in endpoint follows the current chat route in Zen's model catalog:
 
 ```text
-https://opencode.ai/zen/v1/chat/completions
+https://opencode.ai/inference/openai/v1/chat/completions
 ```
 
-OpenCode Zen also accepts `https://opencode.ai/inference/v1/chat/completions`;
-both exact endpoints allow an optional trailing slash. Set `ENDPOINT`, `MODEL`,
+Capelin also recognizes the legacy `/zen/v1/chat/completions` and
+`/inference/v1/chat/completions` paths. Supported Zen paths allow an optional
+trailing slash. Set `ENDPOINT`, `MODEL`,
 or `TOKEN` to the values for another AI service if needed. The built-in model
 is `deepseek-v4.1-flash-free`. The built-in token is `public`, the anonymous
-free-tier credential, so a new installation can connect without an API key.
+OpenCode Zen credential. Zen refuses some anonymous requests to free models; see
+the next section.
+
+capelin-go talks to OpenCode Zen directly over HTTP. With an account token, it
+prepends OpenCode v2.5.1's pinned base system prompt and adds guidance for the
+Capelin tools actually sent. With `TOKEN=public`, it instead sends an embedded
+capture of the full OpenCode CLI system message, refreshes the selected model
+and workspace identity, and removes other system messages from the request.
+Public-token tool definitions use CLI aliases only for active, safely mapped
+Capelin capabilities: `read` to `read_file`, `write` to `write_file`,
+`websearch` to `web_search`, and markdown `webfetch` to `fetch_page`. Read line
+offsets retain OpenCode's 1-based semantics. The returned aliases are converted
+to canonical Capelin names before the existing dispatcher checks permissions.
+`glob` is unavailable because Capelin's `list_files` does not implement
+recursive glob matching. `edit`, shell execution, and search tools without safe
+Capelin equivalents are also unavailable. Account-token requests retain
+Capelin's canonical tool names. The adaptor does not start the
+OpenCode CLI, read OpenCode's configuration, or use OpenCode's credential store.
+It resolves free chat models through Zen's catalog and follows the standalone
+`opencode-zen-gateway` request route and defaults, identity headers, gzip
+encoding, TLS handshake, retries, and HTTP/1.1 transport. The gateway and
+Capelin run without the OpenCode CLI; gateway account login is separate from
+Capelin's `TOKEN` setting.
+
+### `429 FreeUsageLimitError` for the anonymous `public` token
+
+`TOKEN=public` is anonymous access. Zen may return
+`429 FreeUsageLimitError` even when the selected model is listed as free. This
+response describes the public free-usage limit; retrying the same request does
+not restore that allowance. Capelin returns it immediately instead of waiting
+for Zen's long retry delay.
+
+The public-token adapter refreshes the current UTC date, model, and workspace
+identity in its embedded OpenCode CLI system message, and fits the requested
+output budget to the model's context window. It sends CLI-style definitions for supported active
+Capelin capabilities and converts returned calls to canonical Capelin names.
+Restricted mappings include read ranges, whole-file writes, query-only web
+searches, and markdown URL fetches. Recursive glob, content-hash edits, and
+shell commands are unavailable because Capelin cannot preserve their semantics
+or safety guarantees.
+
+During a 2026-12-29 live check, the configured command
+`CAPELIN_CONFIG_FILE=capelin-opencode-zen.ini dist/capelin-go-darwin-arm64 'hi'`
+returned nonempty answer text, including after the UTC date refresh. OpenCode
+CLI v2.5.1 also returned nonempty answer text when run with
+`OPENCODE_API_KEY=public`, model `opencode/mimo-v2.6-flash-free`, prompt `hi`,
+and this same workspace. Earlier same-day Mimo attempts from both clients had
+returned `429 FreeUsageLimitError`.
+
+A redacted body comparison used OpenCode CLI v2.5.1 with a fixed session title
+and a local capture endpoint, which returned a local capture response without
+forwarding that request to Zen. Its main request and Capelin's debug request
+used the same Chat Completions route, model, `hi` user message, 32,000-token
+output limit, streaming mode, and usage-stream option. The CLI exposed 12 tool
+definitions; Capelin sent the three active safe mappings `read`, `websearch`,
+and `webfetch`. The remaining CLI aliases were disabled by Capelin policy or
+omitted because their semantics cannot be preserved safely. Capelin also
+restricts read ranges and webfetch to markdown. The captured system messages
+matched after Capelin began refreshing the date with UTC, and both contained
+the same current model and workspace identity.
+
+This request comparison and the separate direct live runs verify the configured
+Capelin command can return an answer, but anonymous access can still return
+429 on another attempt. Earlier OpenCode CLI answers for `iceman-free` and
+`flint-v1.1-free` had corresponding Capelin attempts that returned 429. Use
+`--debug` to inspect Capelin's outgoing request when comparing another run;
+treat debug output as private.
+
+For standalone use, set an OpenCode Zen API key as `TOKEN`. Gateway OAuth login
+is separate and is not shared with Capelin.
+
+To use Zen with an account credential, create an OpenCode Zen API key and set it
+as `TOKEN`, or run the smoke test with `OPENCODE_ZEN_API_KEY` set:
+
+```sh
+OPENCODE_ZEN_API_KEY=... ./test-capelin-opencode-zen.sh
+```
+
+The gateway's separate OAuth login is not shared with capelin-go. Configure its
+credential separately if using the gateway.
 
 ## I see `model request failed`
 
-Check the full message after the error. Rate-limit responses and server failures are retried automatically, but a persistent problem usually means one of these:
+Check the full message after the error. OpenCode Zen rate limits and overload responses follow the gateway retry policy; `FreeUsageLimitError` is returned immediately. The anonymous `public` credential can still return this refusal even when the model is listed as free. See the section above before changing model names.
 
 - the AI service is down;
 - the URL or path is wrong;

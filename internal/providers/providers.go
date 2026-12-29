@@ -28,11 +28,12 @@ const (
 // Config configures a provider adapter without coupling it to application
 // configuration or the turn engine.
 type Config struct {
-	Endpoint string
-	Token    string
-	Model    string
-	Debug    bool
-	HTTP     *http.Client
+	Endpoint      string
+	Token         string
+	Model         string
+	WorkspaceRoot string
+	Debug         bool
+	HTTP          *http.Client
 	// ToolOutputMaxBytes bounds the number of UTF-8 bytes retained from each
 	// tool result before a truncation marker is appended. Zero uses the default.
 	ToolOutputMaxBytes int
@@ -64,7 +65,8 @@ func IsOpenCodeZenEndpoint(endpoint string) bool {
 		!parsed.ForceQuery &&
 		parsed.Fragment == "" &&
 		(parsed.Path == "/zen/v1/chat/completions" || parsed.Path == "/zen/v1/chat/completions/" ||
-			parsed.Path == "/inference/v1/chat/completions" || parsed.Path == "/inference/v1/chat/completions/")
+			parsed.Path == "/inference/v1/chat/completions" || parsed.Path == "/inference/v1/chat/completions/" ||
+			parsed.Path == "/inference/openai/v1/chat/completions" || parsed.Path == "/inference/openai/v1/chat/completions/")
 }
 
 func New(cfg Config) contracts.Provider {
@@ -160,10 +162,29 @@ func modelHTTPError(status int, statusText string, raw []byte) error {
 	if isOverflow400(status, string(raw)) {
 		return &contextOverflowError{message: message}
 	}
+	// The Zen adapter applies the gateway's HTTP retry policy before this point.
+	// A final free-usage refusal must not restart the whole agent turn.
+	if isFreeUsageLimit(raw) {
+		return &freeUsageLimitError{status: status, message: message}
+	}
 	if isRetryableStatus(status) {
 		return &retryableHTTPError{status: status, message: message}
 	}
 	return errors.New(message)
+}
+
+// freeUsageLimitError is the final anonymous free-model refusal from Zen.
+// The adapter has already exhausted the gateway retry policy, so the agent
+// should not repeat the whole turn.
+type freeUsageLimitError struct {
+	status  int
+	message string
+}
+
+func (e *freeUsageLimitError) Error() string { return e.message }
+
+func isFreeUsageLimit(raw []byte) bool {
+	return strings.Contains(string(raw), "FreeUsageLimitError")
 }
 
 func doJSON(ctx context.Context, cfg Config, body []byte) ([]byte, string, error) {
