@@ -26,27 +26,47 @@ func NewOpenCodeZenHTTPClient(client *http.Client) *http.Client {
 	if client.Transport != nil && !ok {
 		return &copy
 	}
-	var tlsConfig *tls.Config
-	var dialContext func(context.Context, string, string) (net.Conn, error)
 	if base != nil {
 		if base.DialTLSContext != nil || base.DialTLS != nil {
 			return &copy
 		}
-		if base.TLSClientConfig != nil {
-			tlsConfig = base.TLSClientConfig.Clone()
-		}
-		dialContext = base.DialContext
+		transport := NewOpenCodeZenHTTPTransport(base)
+		copy.Transport = transport
+		return &copy
 	}
+	copy.Transport = NewOpenCodeZenHTTPTransport(nil)
+	return &copy
+}
+
+// NewOpenCodeZenHTTPTransport adapts a standard HTTP transport to OpenCode
+// Zen's TLS and HTTP/1.1 requirements. Cloning a caller's transport preserves
+// its dial policy, proxy settings, and connection limits, so it can also be
+// used beneath a security RoundTripper.
+func NewOpenCodeZenHTTPTransport(base *http.Transport) *http.Transport {
+	if base == nil {
+		return newProviderHTTPTransport(nil, nil)
+	}
+	var tlsConfig *tls.Config
+	var dialContext func(context.Context, string, string) (net.Conn, error)
+	base = base.Clone()
+	if base.TLSClientConfig != nil {
+		tlsConfig = base.TLSClientConfig.Clone()
+	}
+	dialContext = base.DialContext
 	if tlsConfig == nil {
 		tlsConfig = &tls.Config{}
 	}
 	tlsConfig.NextProtos = []string{"http/1.1"}
-	transport := newProviderHTTPTransport(tlsConfig, dialContext)
-	if base != nil && base.Proxy != nil {
-		transport.Proxy = base.Proxy
+	base.TLSClientConfig = tlsConfig
+	base.ForceAttemptHTTP2 = false
+	base.DialTLS = nil
+	base.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if dialContext == nil {
+			return dialProviderTLS(ctx, network, addr, base.TLSClientConfig)
+		}
+		return dialProviderTLSWithDialer(ctx, network, addr, base.TLSClientConfig, dialContext)
 	}
-	copy.Transport = transport
-	return &copy
+	return base
 }
 
 func newProviderHTTPTransport(config *tls.Config, dialContext func(context.Context, string, string) (net.Conn, error)) *http.Transport {

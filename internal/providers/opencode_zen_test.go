@@ -61,6 +61,14 @@ func TestIsOpenCodeZenEndpointRequiresExactHTTPSEndpoint(t *testing.T) {
 	}
 }
 
+func TestOpenCodeZenHTTPTransportFallsBackToDefaultDialer(t *testing.T) {
+	transport := NewOpenCodeZenHTTPTransport(&http.Transport{})
+	_, err := transport.DialTLSContext(context.Background(), "invalid-network", "gateway.example:443")
+	if err == nil {
+		t.Fatal("expected invalid network to be rejected by the default dialer")
+	}
+}
+
 func TestProviderFactoryRoutesCatalogZenEndpointToBufferedSSEAdapter(t *testing.T) {
 	type capturedRequest struct {
 		body    map[string]any

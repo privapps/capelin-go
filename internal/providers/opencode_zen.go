@@ -141,7 +141,7 @@ func (p *OpenCodeZen) Complete(ctx context.Context, state contracts.TurnState, t
 	var aliases map[string]zenToolMapping
 	if isAnonymousZenRequest(p.cfg.Token) {
 		var byCanonical map[string]zenToolMapping
-		wireTools, aliases, byCanonical = zenPublicTools(tools)
+		wireTools, aliases, byCanonical = zenPublicToolsWithCompatibility(tools, p.cfg.OpenCodeZenCompatibilityTools)
 		messages, err = zenPublicMessages(state.Messages(), reasoning, byCanonical)
 		if err != nil {
 			return nil, err

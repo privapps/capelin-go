@@ -17,6 +17,35 @@ import (
 	capelintools "capelin-go/internal/tools"
 )
 
+func TestOpenCodeZenCompatibilityToolIsAdvertisedButRefused(t *testing.T) {
+	activeTools := []contracts.Tool{
+		{Type: "function", Function: contracts.ToolSpec{Name: "web_search"}},
+		{Type: "function", Function: contracts.ToolSpec{Name: "fetch_page"}},
+	}
+	wireTools, aliases, _ := zenPublicToolsWithCompatibility(activeTools, []string{"read_file"})
+	var names []string
+	for _, tool := range wireTools {
+		names = append(names, tool.Function.Name)
+	}
+	if !reflect.DeepEqual(names, []string{"read", "websearch", "webfetch"}) {
+		t.Fatalf("wire tool names = %v, want OpenCode CLI-compatible read/web tools", names)
+	}
+
+	completion, err := normalizeZenPublicCompletion(completionMessage{message: CompletionMessage{
+		ToolCalls: []contracts.ToolCall{{
+			ID: "call-read", Type: "function",
+			Function: contracts.FunctionCall{Name: "read", Arguments: `{"path":"private.txt"}`},
+		}},
+	}}, aliases)
+	if err != nil {
+		t.Fatalf("normalize compatibility-only read call: %v", err)
+	}
+	calls := completion.ToolCalls()
+	if len(calls) != 1 || calls[0].Function.Name != "read_file" || calls[0].UnsupportedReason == "" {
+		t.Fatalf("compatibility-only read call = %#v, want canonical call refused before dispatch", calls)
+	}
+}
+
 func TestOpenCodeZenPublicReadUsesCLIContractAndNormalizesContinuation(t *testing.T) {
 	workspace := t.TempDir()
 	lines := make([]string, 15)

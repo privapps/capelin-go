@@ -243,14 +243,15 @@ type interactiveSession struct {
 }
 
 type client struct {
-	endpoint           string
-	token              string
-	model              string
-	workspaceRoot      string
-	reasoning          string
-	debug              bool
-	http               *http.Client
-	toolOutputMaxBytes int
+	endpoint                      string
+	token                         string
+	model                         string
+	workspaceRoot                 string
+	reasoning                     string
+	debug                         bool
+	http                          *http.Client
+	toolOutputMaxBytes            int
+	openCodeZenCompatibilityTools []string
 }
 
 func (c *client) agentProvider() agent.Provider {
@@ -258,13 +259,14 @@ func (c *client) agentProvider() agent.Provider {
 		return providers.New(providers.Config{})
 	}
 	return providers.New(providers.Config{
-		Endpoint:           c.endpoint,
-		Token:              c.token,
-		Model:              c.model,
-		WorkspaceRoot:      c.workspaceRoot,
-		Debug:              c.debug,
-		HTTP:               c.http,
-		ToolOutputMaxBytes: c.toolOutputMaxBytes,
+		Endpoint:                      c.endpoint,
+		Token:                         c.token,
+		Model:                         c.model,
+		WorkspaceRoot:                 c.workspaceRoot,
+		Debug:                         c.debug,
+		HTTP:                          c.http,
+		ToolOutputMaxBytes:            c.toolOutputMaxBytes,
+		OpenCodeZenCompatibilityTools: append([]string(nil), c.openCodeZenCompatibilityTools...),
 	})
 }
 

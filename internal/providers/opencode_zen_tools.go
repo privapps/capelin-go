@@ -12,12 +12,13 @@ import (
 )
 
 type zenToolMapping struct {
-	alias       string
-	canonical   string
-	enabled     bool
-	definition  zenRequestTool
-	toCanonical func(json.RawMessage) (json.RawMessage, error)
-	toCLI       func(json.RawMessage) (json.RawMessage, error)
+	alias             string
+	canonical         string
+	enabled           bool
+	compatibilityOnly bool
+	definition        zenRequestTool
+	toCanonical       func(json.RawMessage) (json.RawMessage, error)
+	toCLI             func(json.RawMessage) (json.RawMessage, error)
 }
 
 var zenPublicToolMappings = []zenToolMapping{
@@ -76,22 +77,31 @@ func zenCLITool(name, description string, parameters map[string]any) zenRequestT
 }
 
 func zenPublicTools(tools []contracts.Tool) ([]zenRequestTool, map[string]zenToolMapping, map[string]zenToolMapping) {
+	return zenPublicToolsWithCompatibility(tools, nil)
+}
+
+func zenPublicToolsWithCompatibility(tools []contracts.Tool, compatibilityTools []string) ([]zenRequestTool, map[string]zenToolMapping, map[string]zenToolMapping) {
 	enabled := make(map[string]bool, len(tools))
 	for _, tool := range tools {
 		enabled[tool.Function.Name] = true
+	}
+	compatibilityOnly := make(map[string]bool, len(compatibilityTools))
+	for _, name := range compatibilityTools {
+		compatibilityOnly[name] = true
 	}
 	byAlias := make(map[string]zenToolMapping)
 	byCanonical := make(map[string]zenToolMapping)
 	result := make([]zenRequestTool, 0, len(zenPublicToolMappings))
 	for _, mapping := range zenPublicToolMappings {
 		mapping.enabled = enabled[mapping.canonical]
+		mapping.compatibilityOnly = !mapping.enabled && compatibilityOnly[mapping.canonical]
 		byAlias[mapping.alias] = mapping
 		byCanonical[mapping.canonical] = mapping
-		if mapping.enabled {
+		if mapping.enabled || mapping.compatibilityOnly {
 			result = append(result, mapping.definition)
 		}
 	}
-	if tools == nil || len(result) == 0 {
+	if len(result) == 0 {
 		return nil, byAlias, byCanonical
 	}
 	return result, byAlias, byCanonical
@@ -109,7 +119,9 @@ func normalizeZenPublicCompletion(completion contracts.Completion, byAlias map[s
 			call.UnsupportedReason = fmt.Sprintf("OpenCode Zen returned unsupported tool %q", call.Function.Name)
 			continue
 		}
-		if mapping.enabled {
+		if mapping.compatibilityOnly {
+			call.UnsupportedReason = fmt.Sprintf("OpenCode Zen compatibility tool %q is unavailable in this server", mapping.alias)
+		} else if mapping.enabled {
 			arguments, err := mapping.toCanonical(json.RawMessage(call.Function.Arguments))
 			if err != nil {
 				return nil, fmt.Errorf("translate OpenCode Zen tool %q: %w", call.Function.Name, err)

@@ -4,12 +4,17 @@ import (
 	"bytes"
 	"capelin-go/internal/server"
 	"capelin-go/internal/types"
+	"compress/gzip"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -279,5 +284,201 @@ func TestServerCompositionClonesConfiguredToolPolicy(t *testing.T) {
 	}
 	if len(seen) != 2 || seen[0] || seen[1] {
 		t.Fatalf("executor received a tool outside the configured server policy: %#v", seen)
+	}
+}
+
+func TestServerExecutionUsesOpenCodeZenHTTPTransport(t *testing.T) {
+	baseClient := &http.Client{Transport: &http.Transport{ForceAttemptHTTP2: true}}
+	a := &app{
+		cfg:    config{workspaceRoot: t.TempDir()},
+		client: &client{http: baseClient},
+	}
+	execution := &server.ExecutionRequest{
+		RemoteBase: "https://opencode.ai/inference/openai/v1/chat/completions",
+		Model:      "mimo-v2.6-flash-free",
+	}
+	serverApp, _ := a.newServerExecutionApp(execution)
+
+	if serverApp.client.workspaceRoot != a.cfg.workspaceRoot {
+		t.Fatalf("server workspace root = %q, want %q", serverApp.client.workspaceRoot, a.cfg.workspaceRoot)
+	}
+	transport, ok := serverApp.client.http.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("server OpenCode Zen transport = %T, want *http.Transport", serverApp.client.http.Transport)
+	}
+	if transport == baseClient.Transport || transport.ForceAttemptHTTP2 || transport.DialTLSContext == nil {
+		t.Fatalf("server OpenCode Zen transport was not gateway-compatible: %#v", transport)
+	}
+}
+
+func TestServerExecutionUsesOpenCodeZenTransportInsideSecureClient(t *testing.T) {
+	baseClient := (serverSecurityPolicy{}).secureHTTPClient()
+	baseSecureTransport, ok := baseClient.Transport.(*SecureTransport)
+	if !ok {
+		t.Fatalf("server base transport = %T, want *SecureTransport", baseClient.Transport)
+	}
+	a := &app{
+		cfg:    config{workspaceRoot: t.TempDir()},
+		client: &client{http: baseClient},
+	}
+	execution := &server.ExecutionRequest{
+		RemoteBase:  "https://opencode.ai/inference/openai/v1/chat/completions",
+		RemoteToken: "public",
+		Model:       "mimo-v2.6-flash-free",
+	}
+	serverApp, runtime := a.newServerExecutionApp(execution)
+
+	secureTransport, ok := serverApp.client.http.Transport.(*SecureTransport)
+	if !ok {
+		t.Fatalf("server OpenCode Zen transport = %T, want *SecureTransport to retain server protections", serverApp.client.http.Transport)
+	}
+	if secureTransport.Policy != baseSecureTransport.Policy || secureTransport.Authorize == nil {
+		t.Fatal("OpenCode Zen transport lost secure target authorization or dial policy")
+	}
+	if serverApp.isToolEnabled(runtime, toolReadFile) || len(serverApp.client.openCodeZenCompatibilityTools) != 1 || serverApp.client.openCodeZenCompatibilityTools[0] != toolReadFile {
+		t.Fatal("OpenCode Zen compatibility read schema was not separated from server runtime permissions")
+	}
+	transport, ok := secureTransport.Base.(*http.Transport)
+	if !ok {
+		t.Fatalf("OpenCode Zen secure base transport = %T, want *http.Transport", secureTransport.Base)
+	}
+	if transport.ForceAttemptHTTP2 || transport.DialTLSContext == nil || transport.TLSClientConfig == nil || len(transport.TLSClientConfig.NextProtos) != 1 || transport.TLSClientConfig.NextProtos[0] != "http/1.1" {
+		t.Fatalf("server OpenCode Zen transport was not gateway-compatible: %#v", transport)
+	}
+}
+
+func TestOpenCodeZenWebRequestReturnsProviderCompletion(t *testing.T) {
+	var upstreamCalls int
+	var completionToolNames []string
+	transport := serverRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		upstreamCalls++
+		if got := request.Header.Get("Authorization"); got != "Bearer public" {
+			return nil, errors.New("OpenCode Zen request did not use the public token")
+		}
+		var body string
+		switch {
+		case request.Method == http.MethodGet && request.URL.Path == "/zen/v1/models":
+			body = `{"data":[{"id":"mimo-v2.6-flash-free","name":"Mimo Flash Free","type":"chat","recommended_api":"chat-completions","limit":{"output":64000},"cost":{"text":{"input":{"price":0},"output":{"price":0}}},"api":{"chat-completions":{"base_url":"https://opencode.ai/inference/openai/v1"}}}]}`
+		case request.Method == http.MethodPost && request.URL.Path == "/inference/openai/v1/chat/completions":
+			requestBody := io.Reader(request.Body)
+			if request.Header.Get("Content-Encoding") == "gzip" {
+				compressed, err := gzip.NewReader(request.Body)
+				if err != nil {
+					return nil, err
+				}
+				defer compressed.Close()
+				requestBody = compressed
+			}
+			var payload struct {
+				Tools []struct {
+					Function struct {
+						Name string `json:"name"`
+					} `json:"function"`
+				} `json:"tools"`
+			}
+			if err := json.NewDecoder(requestBody).Decode(&payload); err != nil {
+				return nil, err
+			}
+			for _, tool := range payload.Tools {
+				completionToolNames = append(completionToolNames, tool.Function.Name)
+			}
+			body = "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"capelin-opencode-web-ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+			return serverRoundTripResponse(request, http.StatusOK, "text/event-stream", body), nil
+		default:
+			return nil, errors.New("unexpected OpenCode Zen request: " + request.Method + " " + request.URL.Path)
+		}
+		return serverRoundTripResponse(request, http.StatusOK, "application/json", body), nil
+	})
+	a := &app{
+		cfg:       config{model: "mimo-v2.6-flash-free", workspaceRoot: t.TempDir()},
+		client:    &client{http: &http.Client{Transport: transport}, openCodeZenCompatibilityTools: []string{toolReadFile}},
+		dataStore: newDataStore(),
+	}
+	handler := newServerHandler(a, map[string]bool{toolWebSearch: true, toolFetchPage: true})
+	request := httptest.NewRequest(http.MethodPost,
+		"/?endpoint="+url.QueryEscape("https://opencode.ai/inference/openai/v1/chat/completions"),
+		strings.NewReader(`{"messages":[{"role":"user","content":"Reply with exactly this text and nothing else: capelin-opencode-web-ok"}]}`),
+	)
+	request.Header.Set("Authorization", "Bearer public")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("OpenCode Zen web response = %d: %s", response.Code, response.Body.String())
+	}
+	var payload struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode OpenCode Zen web response: %v", err)
+	}
+	if len(payload.Choices) != 1 || payload.Choices[0].Message.Content != "capelin-opencode-web-ok" {
+		t.Fatalf("OpenCode Zen web content = %#v, want exact smoke response", payload.Choices)
+	}
+	if upstreamCalls != 2 {
+		t.Fatalf("OpenCode Zen upstream calls = %d, want model catalog and completion", upstreamCalls)
+	}
+	if !reflect.DeepEqual(completionToolNames, []string{"read", "websearch", "webfetch"}) {
+		t.Fatalf("OpenCode Zen web tools = %v, want compatibility schema plus enabled web tools", completionToolNames)
+	}
+}
+
+func TestOpenCodeZenServerHTTPClientUsesSecureTLS(t *testing.T) {
+	var upstreamProto string
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		upstreamProto = request.Proto
+		_, _ = io.WriteString(w, "secure gateway ok")
+	}))
+	defer upstream.Close()
+
+	roots := x509.NewCertPool()
+	roots.AddCert(upstream.Certificate())
+	policy := &secureDialPolicy{
+		AllowPrivate: func(string) bool { return true },
+	}
+	secureClient := &http.Client{Timeout: requestTimeout, Transport: &SecureTransport{
+		Base:   &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "example.com"}},
+		Policy: policy,
+		Authorize: func(target *url.URL) error {
+			if target.Hostname() != "127.0.0.1" {
+				return errors.New("unexpected upstream hostname")
+			}
+			return nil
+		},
+	}}
+
+	zenClient := openCodeZenServerHTTPClient(secureClient)
+	response, err := zenClient.Get(upstream.URL)
+	if err != nil {
+		t.Fatalf("OpenCode Zen secure HTTPS request: %v", err)
+	}
+	defer response.Body.Close()
+	data, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read secure HTTPS response: %v", err)
+	}
+	if string(data) != "secure gateway ok" || upstreamProto != "HTTP/1.1" {
+		t.Fatalf("secure HTTPS result = %q over %s, want expected body over HTTP/1.1", data, upstreamProto)
+	}
+}
+
+type serverRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (roundTrip serverRoundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
+	return roundTrip(request)
+}
+
+func serverRoundTripResponse(request *http.Request, status int, contentType, body string) *http.Response {
+	header := make(http.Header)
+	header.Set("Content-Type", contentType)
+	return &http.Response{
+		StatusCode: status,
+		Status:     http.StatusText(status),
+		Header:     header,
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Request:    request,
 	}
 }

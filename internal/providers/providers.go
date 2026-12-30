@@ -37,6 +37,10 @@ type Config struct {
 	// ToolOutputMaxBytes bounds the number of UTF-8 bytes retained from each
 	// tool result before a truncation marker is appended. Zero uses the default.
 	ToolOutputMaxBytes int
+	// OpenCodeZenCompatibilityTools are canonical Capelin tool names whose
+	// OpenCode aliases must be advertised for anonymous gateway compatibility,
+	// even though returned calls are refused as unavailable.
+	OpenCodeZenCompatibilityTools []string
 }
 
 func IsResponsesEndpoint(endpoint string) bool {

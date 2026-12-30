@@ -1,6 +1,7 @@
 package app
 
 import (
+	"capelin-go/internal/providers"
 	"capelin-go/internal/server"
 	"net/http"
 	"strings"
@@ -60,9 +61,14 @@ func (a *app) newServerExecutionApp(execution *server.ExecutionRequest) (*app, *
 	if a.client != nil && a.client.http != nil {
 		httpClient = a.client.http
 	}
+	var openCodeZenCompatibilityTools []string
+	if providers.IsOpenCodeZenEndpoint(execution.RemoteBase) {
+		httpClient = openCodeZenServerHTTPClient(httpClient)
+		openCodeZenCompatibilityTools = []string{toolReadFile}
+	}
 	serverApp := &app{
 		cfg:       serverCfg,
-		client:    &client{endpoint: strings.TrimRight(execution.RemoteBase, "/"), token: execution.RemoteToken, model: execution.Model, reasoning: execution.Reasoning, debug: a.cfg.debug, http: httpClient, toolOutputMaxBytes: a.cfg.toolOutputMaxBytes},
+		client:    &client{endpoint: strings.TrimRight(execution.RemoteBase, "/"), token: execution.RemoteToken, model: execution.Model, workspaceRoot: serverCfg.workspaceRoot, reasoning: execution.Reasoning, debug: a.cfg.debug, http: httpClient, toolOutputMaxBytes: a.cfg.toolOutputMaxBytes, openCodeZenCompatibilityTools: openCodeZenCompatibilityTools},
 		fetchHTTP: httpClient,
 		skills:    a.skills,
 		toolset:   buildAgentTools(execution.AllowedTools),
@@ -76,4 +82,32 @@ func (a *app) newServerExecutionApp(execution *server.ExecutionRequest) (*app, *
 	runtime.model = execution.Model
 	runtime.reasoning = execution.Reasoning
 	return serverApp, runtime
+}
+
+func openCodeZenServerHTTPClient(client *http.Client) *http.Client {
+	if client == nil {
+		return providers.NewOpenCodeZenHTTPClient(nil)
+	}
+	secure, ok := client.Transport.(*SecureTransport)
+	if !ok {
+		return providers.NewOpenCodeZenHTTPClient(client)
+	}
+	secureBase, ok := secure.Base.(*http.Transport)
+	if !ok || secureBase == nil {
+		return providers.NewOpenCodeZenHTTPClient(client)
+	}
+
+	secureBase = secureBase.Clone()
+	if secure.Policy != nil {
+		// The TLS dialer runs below SecureTransport.RoundTrip, so it must use
+		// the same DNS and address checks as the ordinary secure transport.
+		secureBase.DialContext = secure.Policy.resolveAndDial
+	}
+	copy := *client
+	copy.Transport = &SecureTransport{
+		Base:      providers.NewOpenCodeZenHTTPTransport(secureBase),
+		Policy:    secure.Policy,
+		Authorize: secure.Authorize,
+	}
+	return &copy
 }
